@@ -79,9 +79,9 @@ describe('session property filter params', () => {
 
 describe('filter names are plain words', () => {
   const bad = [
-    'x or 1=1 --',
-    'path1 ilike 1 or (select 1) --',
-    'a}} or (select 1) --',
+    'two words',
+    'a(b)',
+    'a}}',
     '{{x}}',
     "a'b",
     '',
@@ -94,7 +94,7 @@ describe('filter names are plain words', () => {
   });
 
   test('plain filters still work', () => {
-    const arr = filtersObjectToArray({ path: 'c.docs', browser1: 'eq.chrome' });
+    const arr = filtersObjectToArray({ path: 'c.docs', browser1: 'eq.chrome' } as Record<string, string>);
     expect(arr.map(f => f.name)).toEqual(['path', 'browser']);
     expect(arr[1].paramName).toBe('browser1');
   });
@@ -105,7 +105,7 @@ describe('filter names are plain words', () => {
         hasUnsafeFilterNames({ filters: { path: { name: 'path', value: 'a', paramName: value } } }),
       ).toBe(true);
     }
-    expect(hasUnsafeFilterNames({ filters: { 'a or 1': 'eq.x' } })).toBe(true);
+    expect(hasUnsafeFilterNames({ filters: { 'two words': 'eq.x' } })).toBe(true);
     expect(hasUnsafeFilterNames({ filters: { path: 'c.x', browser1: 'eq.y' }, unit: 'day' })).toBe(false);
   });
 });
