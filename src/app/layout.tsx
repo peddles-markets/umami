@@ -1,7 +1,11 @@
+import { FlagValues as FlagValuesScript } from 'flags/react';
 import type { Metadata } from 'next';
 import { IBM_Plex_Mono, Manrope, Poppins } from 'next/font/google';
 import { headers } from 'next/headers';
+import { connection } from 'next/server';
 import { Suspense } from 'react';
+import { getConfig } from '@/lib/config';
+import { getFlagValues } from '@/lib/flags';
 import { getBaseUrl } from '@/lib/get-base-url';
 import { Providers } from './Providers';
 import '@umami/react-zen/styles.full.css';
@@ -31,7 +35,7 @@ const plexMono = IBM_Plex_Mono({
   variable: '--font-plex-mono',
 });
 
-export default function ({ children }) {
+export default async function ({ children }) {
   if (process.env.DISABLE_UI) {
     return (
       <html>
@@ -39,6 +43,12 @@ export default function ({ children }) {
       </html>
     );
   }
+
+  // Force request-time rendering so config reflects runtime env, not build-time env.
+  await connection();
+
+  const config = getConfig();
+  const flags = await getFlagValues();
 
   return (
     <html
@@ -59,8 +69,11 @@ export default function ({ children }) {
       </head>
       <body>
         <Suspense>
-          <Providers>{children}</Providers>
+          <Providers config={config} flags={flags}>
+            {children}
+          </Providers>
         </Suspense>
+        <FlagValuesScript values={flags} />
       </body>
     </html>
   );

@@ -4,8 +4,10 @@ import {
   filtersObjectToArray,
   hasUnsafeFilterNames,
   InvalidFilterError,
+  parsePropertyFilters,
   parseSessionPropertyFilters,
   parseUniversalEventPropertyFilters,
+  serializePropertyFilters,
   serializeSessionPropertyFilters,
   serializeUniversalEventPropertyFilters,
 } from './params';
@@ -76,29 +78,19 @@ describe('session property filter params', () => {
 });
 
 describe('filter names are plain words', () => {
-  const bad = ['two words', 'a}}', '{{x}}', "a'b", 'a.b', ''];
+  const bad = [
+    'x or 1=1 --',
+    'path1 ilike 1 or (select 1) --',
+    'a}} or (select 1) --',
+    '{{x}}',
+    "a'b",
+    '',
+  ];
 
-  test('filtersObjectToArray rejects unsafe paramName, name and key', () => {
-    for (const value of bad) {
-      expect(() =>
-        filtersObjectToArray({ path: { name: 'path', value: 'a', operator: 'c', paramName: value } }),
-      ).toThrow(InvalidFilterError);
-      if (value) {
-        expect(() =>
-          filtersObjectToArray({ path: { name: value, value: 'a', operator: 'c' } }),
-        ).toThrow(InvalidFilterError);
-      }
-      if (value) {
-        expect(() => filtersObjectToArray({ [value]: 'eq.a' })).toThrow(InvalidFilterError);
-      }
+  test('filtersObjectToArray refuses a key that is not a plain word', () => {
+    for (const value of bad.filter(Boolean)) {
+      expect(() => filtersObjectToArray({ [value]: 'eq.a' })).toThrow(InvalidFilterError);
     }
-  });
-
-  test('a request-supplied prefix is dropped', () => {
-    const [f] = filtersObjectToArray({
-      path: { name: 'path', value: 'a', operator: 'c', prefix: 'x.' },
-    });
-    expect(f.prefix).toBeUndefined();
   });
 
   test('plain filters still work', () => {
@@ -113,7 +105,103 @@ describe('filter names are plain words', () => {
         hasUnsafeFilterNames({ filters: { path: { name: 'path', value: 'a', paramName: value } } }),
       ).toBe(true);
     }
-    expect(hasUnsafeFilterNames({ filters: { 'two words': 'eq.x' } })).toBe(true);
+    expect(hasUnsafeFilterNames({ filters: { 'a or 1': 'eq.x' } })).toBe(true);
     expect(hasUnsafeFilterNames({ filters: { path: 'c.x', browser1: 'eq.y' }, unit: 'day' })).toBe(false);
+  });
+});
+
+describe('filtersObjectToArray', () => {
+  // name and paramName become SQL placeholder names ({{name}} / {name:Type}).
+  // Object filters arrive from request bodies (compat Reports API), so letting them
+  // pick those names allows breaking out of the placeholder into raw SQL.
+  const injection = 'p}} or 1=1 --';
+
+  test('ignores client-supplied paramName in object filters', () => {
+    const [filter] = filtersObjectToArray({
+      entry: { name: 'entry', operator: OPERATORS.contains, value: 'x', paramName: injection },
+    } as any);
+
+    expect(filter.name).toBe('entry');
+    expect(filter.paramName).toBeUndefined();
+  });
+
+  test('ignores client-supplied name in object filters', () => {
+    const [filter] = filtersObjectToArray({
+      entry: { name: injection, operator: OPERATORS.contains, value: 'x' },
+    } as any);
+
+    expect(filter.name).toBe('entry');
+    expect(filter.paramName).toBeUndefined();
+  });
+
+  test('keeps numbered keys as distinct params for repeated filters', () => {
+    const [filter] = filtersObjectToArray({
+      path1: { name: 'path', operator: OPERATORS.equals, value: '/a', paramName: injection },
+    } as any);
+
+    expect(filter.name).toBe('path');
+    expect(filter.paramName).toBe('path1');
+    expect(filter.value).toBe('/a');
+  });
+
+  // prefix and column are concatenated into the column expression, so a client value
+  // there is raw SQL. Only operator and value may come from the request body.
+  test('ignores client-supplied prefix and column in object filters', () => {
+    const [filter] = filtersObjectToArray({
+      path1: {
+        name: 'path',
+        operator: OPERATORS.equals,
+        value: '/a',
+        prefix: injection,
+        column: injection,
+      },
+    } as any);
+
+    expect(filter).toEqual({
+      name: 'path',
+      paramName: 'path1',
+      column: 'url_path',
+      operator: OPERATORS.equals,
+      value: '/a',
+      prefix: undefined,
+    });
+  });
+
+  test('keeps server-supplied prefix for object filters', () => {
+    const [filter] = filtersObjectToArray(
+      { path: { name: 'path', operator: OPERATORS.equals, value: '/a', prefix: injection } } as any,
+      { prefix: 'e.' },
+    );
+
+    expect(filter.prefix).toBe('e.');
+  });
+});
+
+describe('property filter params', () => {
+  const filter = (propertyName: string, value = 'x') => ({
+    propertyName,
+    dataType: DATA_TYPE.string,
+    operator: OPERATORS.equals,
+    value,
+  });
+
+  test('keeps the trailing digits of a property name', () => {
+    const filters = [filter('player-1'), filter('step2', 'b'), filter('item_10', 'c')];
+
+    expect(parsePropertyFilters(serializePropertyFilters(filters))).toEqual(filters);
+  });
+
+  test('tells repeated filters of one name from a name that ends in a digit', () => {
+    const filters = [filter('a', '1'), filter('a', '2'), filter('a1', '3'), filter('a1', '4')];
+    const params = serializePropertyFilters(filters);
+
+    expect(Object.keys(params)).toHaveLength(4);
+    expect(parsePropertyFilters(params)).toEqual(filters);
+  });
+
+  test('keeps the key format of names without a trailing digit', () => {
+    const params = serializePropertyFilters([filter('plan'), filter('plan'), filter('plan')]);
+
+    expect(Object.keys(params)).toEqual(['pf_plan', 'pf_plan1', 'pf_plan2']);
   });
 });
